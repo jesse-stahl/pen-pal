@@ -8,8 +8,18 @@ service cloud.firestore {
         && request.auth.uid in get(/databases/$(database)/documents/lists/$(listId)).data.memberUids;
     }
 
+    // True when the caller and `uid` have traded words. pairKey is the two uids, sorted.
+    function hasTradedWith(uid) {
+      let pairKey = request.auth.uid < uid
+        ? request.auth.uid + '_' + uid
+        : uid + '_' + request.auth.uid;
+      return exists(/databases/$(database)/documents/trades/$(pairKey));
+    }
+
+    // Profiles hold an email and push tokens: only the user and their word-trade partners
+    // (stats screen) may read one, and nobody may list them.
     match /users/{uid} {
-      allow read: if signedIn();                 // members need to read partner display info
+      allow get: if signedIn() && (request.auth.uid == uid || hasTradedWith(uid));
       allow write: if signedIn() && request.auth.uid == uid;
 
       match /study/{groupId} {
@@ -18,36 +28,77 @@ service cloud.firestore {
     }
 
     match /lists/{listId} {
+      function changedFields() {
+        return request.resource.data.diff(resource.data).affectedKeys();
+      }
+      function addedMembers() {
+        return request.resource.data.memberUids.toSet().difference(resource.data.memberUids.toSet());
+      }
+      function removedMembers() {
+        return resource.data.memberUids.toSet().difference(request.resource.data.memberUids.toSet());
+      }
+      function onlyOwnMemberInfo() {
+        return request.resource.data.members.diff(resource.data.members).affectedKeys()
+          .hasOnly([request.auth.uid]);
+      }
+      // The owner may change anything except the owner, and may remove others but not add them.
+      function ownerUpdate() {
+        return request.auth.uid == resource.data.ownerUid
+          && addedMembers().size() == 0
+          && !(request.auth.uid in removedMembers());
+      }
+      // Other members may bump counters, edit their own member info, and leave.
+      function memberUpdate() {
+        return request.auth.uid in resource.data.memberUids
+          && changedFields().hasOnly(['wordCount', 'updatedAt', 'members', 'memberUids'])
+          && addedMembers().size() == 0
+          && removedMembers().hasOnly([request.auth.uid])
+          && onlyOwnMemberInfo();
+      }
+      // Accepting an invite: a non-member adds themselves and nothing else. The list id is
+      // only reachable through invites/{code}, which can't be listed.
+      function joinUpdate() {
+        return !(request.auth.uid in resource.data.memberUids)
+          && changedFields().hasOnly(['memberUids', 'members', 'updatedAt'])
+          && addedMembers() == [request.auth.uid].toSet()
+          && removedMembers().size() == 0
+          && onlyOwnMemberInfo();
+      }
+
       // Read/query authorized from the doc's own fields (required for the array-contains
       // query in userListsQuery — get()-based rules can't authorize a collection query).
       allow read: if signedIn() && request.auth.uid in resource.data.memberUids;
       allow create: if signedIn() && request.resource.data.ownerUid == request.auth.uid
-                    && request.auth.uid in request.resource.data.memberUids;
-      // Existing members may update (rename, counters); a signed-in user may also add
-      // themselves to memberUids — this is how accepting an invite (join) works.
-      allow update: if signedIn() && (
-        request.auth.uid in resource.data.memberUids
-        || request.auth.uid in request.resource.data.memberUids
-      );
+                    && request.resource.data.memberUids == [request.auth.uid];
+      allow update: if signedIn()
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && (ownerUpdate() || memberUpdate() || joinUpdate());
       allow delete: if signedIn() && resource.data.ownerUid == request.auth.uid;
 
       match /words/{wordId} {
-        allow read, write: if isMember(listId);
+        allow read, delete: if isMember(listId);
+        // onWordCreated credits a trade to createdBy, so it must be the real author.
+        allow create: if isMember(listId) && request.resource.data.createdBy == request.auth.uid;
+        allow update: if isMember(listId)
+          && request.resource.data.createdBy == resource.data.createdBy;
       }
     }
 
     // Static invite codes: invites/{code} maps a code → list. Anyone signed in can
-    // read (to join); the code's creator (list owner) creates and rotates/deletes it.
+    // look up a code they know (to join) but not list codes; the list owner creates and
+    // rotates/deletes them.
     match /invites/{code} {
-      allow read: if signedIn();
-      allow create: if signedIn() && request.resource.data.createdBy == request.auth.uid;
+      allow get: if signedIn();
+      allow create: if signedIn() && request.resource.data.createdBy == request.auth.uid
+        && get(/databases/$(database)/documents/lists/$(request.resource.data.listId)).data.ownerUid
+          == request.auth.uid;
       allow delete: if signedIn() && resource.data.createdBy == request.auth.uid;
       allow update: if false;
     }
 
     // usernames/{username}: reverse lookup for uniqueness + friend search.
     match /usernames/{username} {
-      allow read: if signedIn();
+      allow get: if signedIn();
       allow create: if signedIn() && request.resource.data.uid == request.auth.uid
         && request.resource.data.keys().hasOnly(['uid']);
       allow delete: if signedIn() && resource.data.uid == request.auth.uid;
