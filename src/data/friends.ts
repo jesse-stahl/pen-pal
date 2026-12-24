@@ -4,28 +4,28 @@ import {
 import { db } from '../firebase/config';
 import { friendRequestId } from '../domain/friends';
 import { UserDoc } from '../firebase/schema';
-import { findUserByUsername } from './usernames';
+import { findUidByUsername } from './usernames';
 
 export type SendResult =
   | { ok: true }
   | { ok: false; reason: 'not-found' | 'self' | 'exists' };
 
 export async function sendFriendRequest(me: UserDoc, username: string): Promise<SendResult> {
-  const target = await findUserByUsername(username);
-  if (!target) return { ok: false, reason: 'not-found' };
-  if (target.uid === me.uid) return { ok: false, reason: 'self' };
+  const targetUid = await findUidByUsername(username);
+  if (!targetUid) return { ok: false, reason: 'not-found' };
+  if (targetUid === me.uid) return { ok: false, reason: 'self' };
 
-  const id = friendRequestId(me.uid, target.uid);
+  const id = friendRequestId(me.uid, targetUid);
   const ref = doc(db, 'friendRequests', id);
   if ((await getDoc(ref)).exists()) return { ok: false, reason: 'exists' };
 
   await setDoc(ref, {
     id,
     from: me.uid,
-    to: target.uid,
+    to: targetUid,
     status: 'pending',
     fromUsername: me.username,
-    toUsername: target.username,
+    toUsername: username,
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });

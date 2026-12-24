@@ -56,3 +56,6 @@ jobs:
 
       - name: Test
         run: npm test -- --ci
+
+      - name: Test Firestore rules
+        run: npm install -g firebase-tools@15 && npm run test:rules

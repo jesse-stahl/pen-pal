@@ -2,7 +2,7 @@ import {
   doc, getDoc, runTransaction,
 } from '@react-native-firebase/firestore';
 import { db } from '../firebase/config';
-import { UsernameDoc, UserDoc } from '../firebase/schema';
+import { UsernameDoc } from '../firebase/schema';
 
 export async function isUsernameAvailable(username: string): Promise<boolean> {
   const snap = await getDoc(doc(db, 'usernames', username));
@@ -25,10 +25,8 @@ export async function claimUsername(uid: string, username: string): Promise<bool
   }
 }
 
-export async function findUserByUsername(username: string): Promise<UserDoc | null> {
+/** Look up the uid behind a username. Other users' profiles are not readable. */
+export async function findUidByUsername(username: string): Promise<string | null> {
   const reverse = await getDoc(doc(db, 'usernames', username));
-  if (!reverse.exists()) return null;
-  const uid = (reverse.data() as UsernameDoc).uid;
-  const user = await getDoc(doc(db, 'users', uid));
-  return user.exists() ? (user.data() as UserDoc) : null;
+  return reverse.exists() ? (reverse.data() as UsernameDoc).uid : null;
 }
